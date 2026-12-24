@@ -6,22 +6,30 @@ see repairs.py for how a subentry gets created (via a confirm/ignore repair
 flow triggered by live detection, never silently). Each subentry becomes one
 HA device with one entity per datatype that sensor actually reports, exactly
 matching the original integration's `sensor_value_descriptions`/`has_value()`
-approach, plus a diagnostic "Last seen" timestamp entity. Protocol/model/id
+approach, plus a diagnostic "Last seen" timestamp entity. Values come with
+tellcore's sensor events and are restored after a restart: the library is never
+asked for one, since its `tdSensorValue` can crash the whole of Home Assistant. Protocol/model/id
 are also set as the device's manufacturer/model/serial_number so that
 identity survives the user renaming the device to something meaningful.
 """
 
 from __future__ import annotations
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.components.sensor import RestoreSensor, SensorDeviceClass
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from . import TellstickConfigEntry
-from .const import SENSOR_VALUE_DESCRIPTIONS, SUBENTRY_TYPE_SENSOR, TELLCORE_LOCK
+from .const import (
+    SENSOR_VALUE_DESCRIPTIONS,
+    SIGNAL_SENSOR_VALUE,
+    SUBENTRY_TYPE_SENSOR,
+    TELLCORE_LOCK,
+)
 
 
 async def async_setup_entry(
@@ -69,38 +77,64 @@ async def async_setup_entry(
         )
 
         entities = [
-            TellstickSensor(subentry.unique_id, tellcore_sensor, datatype, SENSOR_VALUE_DESCRIPTIONS[datatype], device_info)
+            TellstickSensor(subentry.unique_id, datatype, SENSOR_VALUE_DESCRIPTIONS[datatype], device_info)
             for datatype in datatypes
         ]
-        entities.append(
-            TellstickLastSeen(subentry.unique_id, tellcore_sensor, device_info)
-        )
-        async_add_entities(entities, True, config_subentry_id=subentry.subentry_id)
+        entities.append(TellstickLastSeen(subentry.unique_id, device_info))
+        async_add_entities(entities, config_subentry_id=subentry.subentry_id)
 
 
-class TellstickSensor(SensorEntity):
-    """Representation of a Tellstick sensor."""
+class TellstickSensorEntity(RestoreSensor):
+    """What a sensor's entities share: the last state restored, then its events."""
 
-    _attr_should_poll = True
+    _attr_should_poll = False
     _attr_has_entity_name = True
 
-    def __init__(self, sensor_uid, tellcore_sensor, datatype, sensor_info, device_info):
+    def __init__(self, sensor_uid, device_info):
+        """Initialize the entity."""
+        self._sensor_uid = sensor_uid
+        self._attr_device_info = device_info
+
+    async def async_added_to_hass(self) -> None:
+        """Show the last known value until the sensor is heard, then follow it."""
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_sensor_data()) is not None:
+            self._attr_native_value = last.native_value
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                f"{SIGNAL_SENSOR_VALUE}_{self._sensor_uid}",
+                self._async_handle_value,
+            )
+        )
+
+    @callback
+    def _async_handle_value(self, datatype, value, timestamp) -> None:
+        """Handle one value the sensor sent."""
+        raise NotImplementedError
+
+
+class TellstickSensor(TellstickSensorEntity):
+    """Representation of a Tellstick sensor."""
+
+    def __init__(self, sensor_uid, datatype, sensor_info, device_info):
         """Initialize the sensor."""
+        super().__init__(sensor_uid, device_info)
         self._datatype = datatype
-        self._tellcore_sensor = tellcore_sensor
         self._attr_native_unit_of_measurement = sensor_info.unit or None
         self._attr_device_class = sensor_info.device_class
         self._attr_name = sensor_info.name.capitalize()
         self._attr_unique_id = f"{sensor_uid}_{datatype}"
-        self._attr_device_info = device_info
 
-    def update(self) -> None:
-        """Update tellstick sensor."""
-        with TELLCORE_LOCK:
-            self._attr_native_value = self._tellcore_sensor.value(self._datatype).value
+    @callback
+    def _async_handle_value(self, datatype, value, timestamp) -> None:
+        """Show the value when it is of this entity's datatype."""
+        if datatype == self._datatype:
+            self._attr_native_value = value
+            self.async_write_ha_state()
 
 
-class TellstickLastSeen(SensorEntity):
+class TellstickLastSeen(TellstickSensorEntity):
     """Most recent time any datatype from this physical sensor was received.
 
     Useful independent of what the individual value entities show -- a
@@ -108,25 +142,17 @@ class TellstickLastSeen(SensorEntity):
     forever, but this timestamp stops advancing.
     """
 
-    _attr_should_poll = True
-    _attr_has_entity_name = True
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_name = "Last seen"
 
-    def __init__(self, sensor_uid, tellcore_sensor, device_info):
+    def __init__(self, sensor_uid, device_info):
         """Initialize the last-seen sensor."""
-        self._tellcore_sensor = tellcore_sensor
+        super().__init__(sensor_uid, device_info)
         self._attr_unique_id = f"{sensor_uid}_last_seen"
-        self._attr_device_info = device_info
 
-    def update(self) -> None:
-        """Update to the newest timestamp across every datatype this sensor reports."""
-        with TELLCORE_LOCK:
-            timestamps = [
-                self._tellcore_sensor.value(datatype).timestamp
-                for datatype in SENSOR_VALUE_DESCRIPTIONS
-                if self._tellcore_sensor.has_value(datatype)
-            ]
-        if timestamps:
-            self._attr_native_value = dt_util.utc_from_timestamp(max(timestamps))
+    @callback
+    def _async_handle_value(self, datatype, value, timestamp) -> None:
+        """Advance to the time of the value, whatever its datatype."""
+        self._attr_native_value = dt_util.utc_from_timestamp(timestamp)
+        self.async_write_ha_state()

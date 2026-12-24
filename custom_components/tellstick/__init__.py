@@ -23,6 +23,7 @@ from .const import (
     DEFAULT_SIGNAL_REPETITIONS,
     DOMAIN,
     ISSUE_NEW_SENSOR_PREFIX,
+    SIGNAL_SENSOR_VALUE,
     SIGNAL_TELLCORE_CALLBACK,
     SUBENTRY_TYPE_SENSOR,
     TELLCORE_LOCK,
@@ -167,6 +168,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: TellstickConfigEntry) ->
         model_s = model.decode() if isinstance(model, bytes) else model
         uid = f"{protocol_s}_{model_s}_{sensor_id}"
         if uid in data.known_sensor_uids:
+            async_dispatcher_send(
+                hass, f"{SIGNAL_SENSOR_VALUE}_{uid}", data_type, value, timestamp
+            )
             return
 
         issue_id = f"{ISSUE_NEW_SENSOR_PREFIX}_{uid}"

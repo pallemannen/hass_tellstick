@@ -15,6 +15,8 @@ CONF_SIGNAL_REPETITIONS = "signal_repetitions"
 DEFAULT_SIGNAL_REPETITIONS = 1
 
 SIGNAL_TELLCORE_CALLBACK = "tellstick_callback"
+# One value heard from a confirmed sensor; the sensor's unique ID is appended.
+SIGNAL_SENSOR_VALUE = "tellstick_sensor_value"
 
 SUBENTRY_TYPE_SENSOR = "sensor"
 ISSUE_NEW_SENSOR_PREFIX = "new_sensor"
