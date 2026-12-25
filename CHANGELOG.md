@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-24
+
+### Fixed
+- Home Assistant could still crash (segfault in `libtelldus-core`'s `tdSensorValue`) while polling sensors, with the lock from 0.3.3 in place. Sensors are no longer polled: values come with the sensor's own events, as they are heard, and the last known ones are restored after a restart. `tdSensorValue` is not called any more. (#10)
+
 ## [0.3.4] - 2026-11-27
 
 ### Fixed
